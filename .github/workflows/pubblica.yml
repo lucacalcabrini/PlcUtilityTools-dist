@@ -1,0 +1,53 @@
+name: Pubblica
+
+# Parte da solo quando la CI di PlcUtilityTools (repo privata) manda qui il ramo
+# pubblica/vX.Y.Z con lo zip gia' firmato. Crea la release e cancella il ramo.
+# Il programma installa un aggiornamento solo se la firma torna: qui non ci sono chiavi.
+
+on:
+  push:
+    branches: ['pubblica/v*']
+
+concurrency:
+  group: pubblica
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  pubblica:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RAMO: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Crea la release
+        run: |
+          set -euo pipefail
+          tag="${RAMO#pubblica/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::ramo non valido: $RAMO"; exit 1; }
+          zip="pacchetto/PlcUtilityTools-${tag#v}.zip"
+          for f in "$zip" "$zip.sig" pacchetto/release_notes.md; do
+            [ -s "$f" ] || { echo "::error::manca $f"; exit 1; }
+          done
+
+          # Una versione gia' pubblicata non si tocca; una bozza rimasta a meta' si rifa'
+          stato=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo assente)
+          if [ "$stato" = false ]; then echo "::error::$tag e' gia' pubblicata"; exit 1; fi
+          if [ "$stato" = true ]; then gh release delete "$tag" --yes; fi
+
+          gh release create "$tag" "$zip" "$zip.sig" --draft --target main \
+            --title "PlcUtilityTools $tag" --notes-file pacchetto/release_notes.md
+          n=$(gh release view "$tag" --json assets --jq '[.assets[] | select(.state=="uploaded")] | length')
+          [ "$n" = 2 ] || { echo "::error::allegati caricati: $n invece di 2"; exit 1; }
+          gh release edit "$tag" --draft=false --latest
+
+      - name: Cancella il ramo di passaggio
+        run: gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$RAMO"
